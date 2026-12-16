@@ -1,0 +1,93 @@
+config_revision: 4
+api_base: ""                # REQUIRED: your Trishul High School attendance console URL (no /api suffix)
+
+# ── Detector (InsightFace buffalo_l / SCRFD) ──────────────────────────
+face:
+  det_size: 640             # detector PIXEL BUDGET. The input is shaped like the stream (16:9 → 864x480), no letterbox waste
+  det_size_fallback: 480    # used automatically if detection is too slow — ONLY for sources narrower than keep_det_size_min_width
+  max_detect_ms: 900        # detection slower than this on a REAL frame → fall back (≤1080p sources only)
+  keep_det_size_min_width: 2560   # 4K/8 MP streams never downgrade the detector
+  min_face_px: 55           # below this: tracked, never recognised unless far tier is enabled; 55-99px need stricter evidence
+  max_embeds_per_cycle: 16  # CPU budget: max ArcFace embeddings per AI cycle (unconfirmed students first, confirmed rechecks last)
+  det_thresh: 0.5           # SCRFD face score threshold
+  hires_pass: true          # re-detect the back-row region at higher resolution (finds 25-50px faces the full-frame pass misses)
+  hires_rois:               # normalised [x1, y1, x2, y2] of the BACK rows in the image (camera at the board → top of image)
+    - [0.0, 0.0, 1.0, 0.6]
+  hires_target_px: 18       # far.min_face_px faces become this many px in the detector
+  hires_max_pixels: 3000000 # CPU cap for the hires pass (detector-input pixels)
+  hires_idle_cycles: 5      # hires pass adds no face this many cycles in a row …
+  hires_idle_every: 10      # … then it only re-probes every N cycles
+  provider: auto            # auto = GPU if available (CUDA / DirectML), else CPU | cpu | dml | cuda
+
+# ── Far tier: back benches, faces far.min_face_px .. face.min_face_px-1 ──
+far:
+  enabled: true
+  min_face_px: 32           # below this a face is not recognisable — zoom the lens / add a camera (run `coverage`)
+  minimum_similarity: 0.48  # on the aggregated embedding
+  confirm_hits: 3           # passing aggregate evaluations needed (cloud accepts 3 samples)
+  minimum_margin: 0.10
+  min_samples: 3            # embeddings needed …
+  min_span_seconds: 10      # … spread over at least this long
+  max_samples: 12
+  window_seconds: 180       # cloud caps evidence windows at 180 s
+  min_agreement: 0.6        # share of frames whose own winner is the confirmed student
+  unknown_similarity: 0.30  # aggregate below this → treated as not enrolled (pauses that track)
+  flip_tta: false           # mirrored-crop averaging doubles far embedding cost — enable only on a fast PC
+
+# ── Recognition / confirmation ────────────────────────────────────────
+recognition:
+  present_confidence: 0.70           # SCHOOL RULE: match >= 70 % -> present (70 % = cosine 0.40)
+  review_resend_if_stronger_by: 0.05
+  sample_fps: 3
+  minimum_similarity: 0.45
+  strong_similarity: 0.55
+  minimum_margin: 0.08
+  required_hits: 2
+  window_size: 5
+  window_seconds: 30
+  window_revisits: 4
+  evidence_window_max_seconds: 180
+  confirmed_recheck_seconds: 60
+  low_detail_similarity_bonus: 0.03
+  low_detail_extra_hits: 1
+  fastpath_enabled: true
+  fastpath_similarity: 0.52
+  fastpath_margin: 0.16
+  fastpath_min_face_px: 55
+  fastpath_low_detail_bonus: 0.06
+  cooldown_seconds: 60
+  review_cooldown_seconds: 900
+  once_per_day: true
+  clahe: false
+  debug_recognition: false
+  batch_embed_enabled: true
+  track_embed_max_fails: 3
+  track_embed_cooldown_seconds: 20
+  db_write_queue_max: 5000
+
+# ── Tracker (wall-clock based — safe for slow CPU inference) ──────────
+tracking:
+  ttl_seconds: 12
+  iou_match: 0.30
+  center_match_ratio: 0.75
+  health_abnormal_cycles: 3
+
+# ── RTSP / Camera Source ──────────────────────────────────────────────
+rtsp:
+  stall_seconds: 8
+  stable_seconds: 10
+  max_frame_age_seconds: 2
+  expected_min_width: 1920
+  hw_decode: true
+
+live_view:
+  enabled: true            # push frames to the web Live Monitor panel automatically
+  interval_seconds: 3      # how often to upload the latest frame (min 2s)
+  jpeg_quality: 65
+  max_width: 960
+
+cameras:
+  - camera_id: "CAM_XXXXXXXX"
+    device_key: "PASTE_DEVICE_KEY"
+    rtsp_url: "rtsp://admin:pass@192.168.1.245:554/cam/realmonitor?channel=1&subtype=0"   # or "0" for local USB camera
+    direction: "ENTRY"                  # ENTRY | EXIT | BIDIRECTIONAL

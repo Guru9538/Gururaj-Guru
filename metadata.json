@@ -1,0 +1,6 @@
+{
+  "name": "Trishul High School – AI Face Recognition Attendance System",
+  "description": "AI face recognition classroom attendance dashboard for Trishul High School with live camera monitoring, student biometric enrollment, attendance reports, and audit logging.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

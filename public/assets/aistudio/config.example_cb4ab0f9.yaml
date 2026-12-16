@@ -1,0 +1,104 @@
+config_revision: 4
+api_base: ""                # REQUIRED: your school application's URL (no /api suffix)
+
+# ── Detector (InsightFace buffalo_l / SCRFD) ──────────────────────────
+face:
+  det_size: 640             # detector PIXEL BUDGET. The input is shaped like the stream (16:9 → 864x480), no letterbox waste
+  det_size_fallback: 480    # used automatically if detection is too slow — ONLY for sources narrower than keep_det_size_min_width
+  max_detect_ms: 900        # detection slower than this on a REAL frame → fall back (≤1080p sources only)
+  keep_det_size_min_width: 2560   # 4K/8 MP streams never downgrade the detector (that would lose the small faces you bought the camera for)
+  min_face_px: 55           # below this: tracked, never recognised; 55-99px need stricter evidence
+  max_embeds_per_cycle: 16  # CPU budget: max ArcFace embeddings per AI cycle (unconfirmed students first, confirmed rechecks last)
+  det_thresh: 0.5           # SCRFD face score threshold
+  # ── Back-bench high-res pass (1.5.0) ──
+  hires_pass: true          # re-detect the back-row region at higher resolution (finds 25-50px faces the full-frame pass misses)
+  hires_rois:               # normalised [x1, y1, x2, y2] of the BACK rows in the image (camera at the board → top of image)
+    - [0.0, 0.0, 1.0, 0.6]
+  hires_target_px: 18       # far.min_face_px faces become this many px in the detector
+  hires_max_pixels: 3000000 # CPU cap for the hires pass (detector-input pixels)
+  hires_idle_cycles: 5      # hires pass adds no face this many cycles in a row …
+  hires_idle_every: 10      # … then it only re-probes every N cycles
+  provider: auto            # auto = GPU if available (CUDA / DirectML), else CPU | cpu | dml | cuda
+
+# ── Far tier: back benches, faces far.min_face_px .. face.min_face_px-1 (1.5.0) ──
+# No single frame decides. The seat's embeddings are averaged over time and
+# confirmed only when the AVERAGE clears similarity + margin AND per-frame winners agree.
+far:
+  enabled: true
+  min_face_px: 32           # below this a face is not recognisable — zoom the lens / add a camera (run `coverage`)
+  minimum_similarity: 0.48  # on the aggregated embedding (= cloud low-detail bar)
+  confirm_hits: 3           # passing aggregate evaluations needed (cloud requires 3 samples)
+  minimum_margin: 0.10
+  min_samples: 3            # embeddings needed …
+  min_span_seconds: 10      # … spread over at least this long
+  max_samples: 12
+  window_seconds: 180       # cloud caps evidence windows at 180 s
+  min_agreement: 0.6        # share of frames whose own winner is the confirmed student
+  unknown_similarity: 0.30  # aggregate below this → treated as not enrolled (pauses that track)
+  flip_tta: false           # mirrored-crop averaging doubles far embedding cost — enable only on a fast PC
+
+# ── Recognition / confirmation ────────────────────────────────────────
+recognition:
+  present_confidence: 0.70        # SCHOOL RULE: match >= 70 % -> present (70 % = cosine 0.40). Overrides the
+                                   #   similarity floors below in every tier; margin + multi-frame checks stay. 0 = off
+  review_resend_if_stronger_by: 0.05  # a student in Review is re-sent early only if the new match is this much stronger
+  sample_fps: 3                    # target AI cycles/sec (always processes the LATEST frame; never a queue)
+  minimum_similarity: 0.45         # cosine similarity floor (L2-normalised ArcFace). Do NOT lower to "make it work"
+  strong_similarity: 0.55          # informational tier
+  minimum_margin: 0.08             # best − second-best student must exceed this (prevents look-alike confusion)
+  required_hits: 2                 # same student must WIN this many recognition attempts …
+  window_size: 5                   # … within the last N attempts on that track (unknown attempts count against)
+  window_seconds: 30               # minimum evidence window; auto-raised to window_revisits × the MEASURED per-student revisit interval
+  window_revisits: 4               # evidence window covers this many evaluations of the same student (slow CPU + 40 faces ≈ 18 s each)
+  evidence_window_max_seconds: 180 # hard cap for the auto-scaled window (cloud validates the same cap)
+  confirmed_recheck_seconds: 60    # confirmed seats are re-identified this often, and only with SPARE embedding budget
+  low_detail_similarity_bonus: 0.03   # 55-99px faces need minimum_similarity + this
+  low_detail_extra_hits: 1            # 55-99px faces need required_hits + this
+  fastpath_enabled: true
+  fastpath_similarity: 0.52
+  fastpath_margin: 0.16
+  fastpath_min_face_px: 55         # fast-path is evidence-gated, not pixel-gated …
+  fastpath_low_detail_bonus: 0.06  # … 55-99px faces must clear similarity 0.58 AND margin 0.22 on that single frame
+  cooldown_seconds: 60             # suppress repeat pushes for the same student (EXIT/BIDIRECTIONAL cameras)
+  review_cooldown_seconds: 900     # after the cloud sends a student to REVIEW, do not re-send them for this long
+  once_per_day: true               # ENTRY use-case: after one push, print ALREADY_MARKED for the rest of the day
+  clahe: false                     # contrast-recovery for backlit feeds (fix WDR/BLC on the camera first)
+  debug_recognition: false         # true = un-throttled per-attempt RECOGNITION / NOT_CONFIRMED lines
+  # ── Phase 1 / 2 speed optimisations (1.4.0) ────────────────────────
+  batch_embed_enabled: true        # one ONNX forward pass for all faces in the cycle (~30-50 ms saved per extra face)
+  track_embed_max_fails: 3         # unknown/unenrolled tracks stop burning CPU after this many non-matches …
+  track_embed_cooldown_seconds: 20 # … resuming after this pause; real students keep priority
+  db_write_queue_max: 5000         # async attendance writer buffer (recognition loop never blocks on SQLite)
+
+# ── Tracker (wall-clock based — safe for slow CPU inference) ──────────
+tracking:
+  ttl_seconds: 12           # a track survives this long unseen (auto-raised to 3× the measured AI cycle time);
+                            # CANDIDATE tracks that expire are kept and RE-ATTACHED when a face reappears at the same seat
+  iou_match: 0.30           # bbox overlap needed to continue a track …
+  center_match_ratio: 0.75  # … or centre moved less than this × face size (slow cycles / moving students)
+  health_abnormal_cycles: 3 # faces>0 but tracks==0 for this many cycles → tracker reset ([TRACK_HEALTH])
+
+# ── RTSP ──────────────────────────────────────────────────────────────
+rtsp:
+  stall_seconds: 8           # no frame for this long = stream dropped → reconnect (1s→2s→3s→5s backoff)
+  stable_seconds: 10         # a connection alive this long resets the backoff to 1s
+  max_frame_age_seconds: 2   # never run AI on a frame older than this
+  expected_min_width: 1920   # prints [CAMERA_WARNING] LOW_RESOLUTION_STREAM below this (use subtype=0 main stream)
+  hw_decode: true            # GPU/iGPU video decode (D3D11VA on Windows). Software-decoding 4K at 25 fps starves the AI; auto-fallback
+  # ffmpeg_options: "rtsp_transport;tcp|timeout;5000000|..."   # override auto-detected FFmpeg options
+
+live_view:
+  enabled: true            # push a frame to the cloud "Live View" panel
+  interval_seconds: 5      # how often to upload the latest frame
+  jpeg_quality: 60         # smaller = less bandwidth
+  max_width: 960           # frames are downscaled to this width (Live View only — AI uses full resolution)
+
+# Legacy keys (possible_match_threshold, min_match_margin, required_confirmations,
+# confirmation_window, confirm_frames, match_threshold, recognition.det_size,
+# recognition.min_face_px) are still read as aliases of the keys above.
+
+cameras:
+  - camera_id: "CAM_XXXXXXXX"          # from Admin -> AI Attendance -> Cameras
+    device_key: "PASTE_DEVICE_KEY"
+    rtsp_url: "rtsp://admin:pass@192.168.1.245:554/cam/realmonitor?channel=1&subtype=0"   # subtype=0 = main stream
+    direction: "ENTRY"                  # ENTRY | EXIT | BIDIRECTIONAL
